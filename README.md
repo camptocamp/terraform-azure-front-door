@@ -1,7 +1,8 @@
 # Architecture
 
-This document and repository is ongoing work for proposing a solution for Azure Front Door (AFD) and origin services mainly focus -but no only- on AKS services.
-The architecture of the solution is based on:
+This document and repository is ongoing work for proposing a solution for Azure Front Door (AFD) and origin services mainly focus -but not only- on AKS services.
+
+The module models a Front Door as a set of **sites**. One site is one AFD route + its origin group (N origins) + its custom domains, plus optional per-site CORS / redirect / WAF.
 
 ```bash
 
@@ -24,237 +25,183 @@ The architecture of the solution is based on:
 
 ## HOST_HEADER behavior matters
 
-The different analyzed alternatives for AKS integration are based on different `domain`,`origin` and origins' `host_header` parametrization.
+The different analyzed alternatives for AKS integration are based on different `domain`, `origin` and origin's `host_header` parametrization.
 A few concepts which are important to understand this document:
 
   a. Using incoming request host name as origin_host_header
 
-  If `origin_host_header` field is left empty, then AFD uses the incoming request host name from URL as `origin_host_header`. See [Microsoft documentation](https://learn.microsoft.com/en-us/azure/frontdoor/origin?pivots=front-door-standard-premium#origin-host-header).
+  If the origin's `host_header` is left empty (`null` or `""`), then the module omits
+  `origin_host_header`, so AFD uses the incoming request host name from the URL. See [Microsoft documentation](https://learn.microsoft.com/en-us/azure/frontdoor/origin?pivots=front-door-standard-premium#origin-host-header).
 
   ```hcl
-  host                           = "4.3.2.1"       # AKS ip
-  host_header                    = null            # HOST should be injected from incoming request
-  certificate_name_check_enabled = false
-  supported_protocols            = ["Http"]
+  origins = {
+    aks = {
+      host                           = "4.3.2.1"       # AKS ip
+      host_header                    = null            # HOST injected from incoming request
+      certificate_name_check_enabled = false
+    }
+  }
   ```
 
-  Note: No TLS support after AFD.
+  Note: No TLS validation between AFD and the origin in this example.
 
-  b. Setting HOST or HOST_HEADER explicitly
+  b. Setting host header explicitly
 
-  You can set HOST or HOST_HEADER explicitly, route this origin from a specific domain, and this way implement end-to-end TLS.
-  Here AFD and AKS work with different HOST and certificates.
-
-  ```hcl
-  host                           = "test-berlin-int.apps.blue.shelter-fr-dev.example.com"
-  host_header                    = null
-  certificate_name_check_enabled = true
-  supported_protocols            = ["Https"]
-  ```
-
-  or:
+  You can set `host_header` explicitly, route this origin from a specific domain, and
+  implement end-to-end TLS. Here AFD and AKS work with different HOST and certificates.
 
   ```hcl
-  host                           = "4.3.2.1"       # AKS ip
-  host_header                    = "test-berlin-int.apps.blue.shelter-fr-dev.example.com"
-  certificate_name_check_enabled = true
-  supported_protocols            = ["Https"]
+  origins = {
+    aks = {
+      host                           = "4.3.2.1"       # AKS ip
+      host_header                    = "test-berlin-int.apps.blue.shelter-fr-dev.example.com"
+      certificate_name_check_enabled = true
+    }
+  }
   ```
 
   c. Wildcard domain and certificates + load balancing done at AKS LB
 
   This is the recommended approach, yet this is only documented under a Bring Your Own Certificate (BYOC).
   In this solution certificates need to be synchronized between a KV towards AFD and AKS.
-  Certificate syncronization significantly add too many complexities to the solution.
+  Certificate synchronization significantly adds too many complexities to the solution.
 
 ## Performance Notes
 
-- If AFD origin using https, then the latency lowers around 100ms compared to http.
-- If AFD origin using https, then the latency is around +100ms from what we had with other http/WAF architecture.
+- If AFD origin uses https, then the latency lowers around 100ms compared to http.
+- If AFD origin uses https, then the latency is around +100ms from what we had with other http/WAF architecture.
 
 ## Terraform module Usage
 
-### Custom Domains and Origin Association
+### Custom domains
+
+`var.domains` maps a domain name to its certificate configuration. Referenced by
+name from `var.sites`.
 
 ```hcl
-
 domains = {
-  "test.test.example.camp" = {
-    cert_type = "ManagedCertificate" # ManagedCertificate or CustomerCertificate
-    origin    = "aks-whoami"
+  "www.example.com" = {
+    cert_type = "ManagedCertificate"   # ManagedCertificate or CustomerCertificate
   }
-  "integration.berlin.test.example.camp" = {
-    cert_type = "ManagedCertificate" # ManagedCertificate or CustomerCertificate
-    origin    = "aks-berlin-int"
-  }
-  "my-non-assigned-domain.example.camp" = {
-    cert_type = "ManagedCertificate" # ManagedCertificate or CustomerCertificate
-    origin    = null
+  "my-non-assigned-domain.example.com" = {
+    cert_type = "ManagedCertificate"
   }
 }
 ```
 
-### Origin Information to Build Origin, OriginGroup, Route, and Endpoints
+A domain that is listed in `domains` but not referenced by any site is still created
+(and validated via DNS) but carries no routing — the "non-assigned domain" case.
 
-#### Example 0 - Add a Container App to AFD
+### Sites
 
-This is the vanilla use case.
+`var.sites` is where routing, backends, and edge policies live. One entry is one
+"site": an AFD route + origin group + its domains.
 
 ```hcl
-container-apps-whoami = {
-  host                           = "whoami.ezcnbffyguc8h3g6.francecentral.azurecontainer.io" # container instance
-  host_header                    = null
-  certificate_name_check_enabled = false
-  https_redirect_enabled         = false
-  supported_protocols            = ["Http"]
-  forwarding_protocol            = "HttpOnly"
-  patterns_to_match              = ["/*"]
+sites = {
+  shop = {
+    domains                = ["www.example.com"]
+    patterns_to_match      = ["/*"]
+    supported_protocols    = ["Https", "Http"]
+    forwarding_protocol    = "MatchRequest"   # MatchRequest | HttpsOnly | HttpOnly
+    https_redirect_enabled = true
+
+    # backends — N origins, load-balanced by priority/weight
+    origins = {
+      blue = {
+        host                           = "lb.apps.blue.shop.internal.example.com"
+        host_header                    = null     # inherit incoming request host
+        certificate_name_check_enabled = true
+      }
+      green = {
+        host                           = "lb.apps.green.shop.internal.example.com"
+        host_header                    = null
+        certificate_name_check_enabled = true
+      }
+    }
+
+    # optional: CORS — caller origins, MUST be scheme-prefixed
+    cors = {
+      allowed_origins = ["https://cdn.example.com"]
+    }
+
+    # optional: URL redirection
+    redirects = {
+      apex-to-www = {
+        source_host      = "shop.example.com"
+        destination_host = "www.example.com"
+        redirect_type    = "Found"    # Moved | Found | TemporaryRedirect | PermanentRedirect
+        preserve_path    = true
+        preserve_query   = true
+      }
+    }
+
+    # optional: WAF (inline) — see WAF_IMPLEMENTATION_GUIDE.md
+    waf = {
+      mode              = "Detection"                 # Detection | Prevention
+      allowed_countries = ["FR", "CH", "ZZ"]
+      custom_rules = {
+        BlockAdmin = {
+          priority       = 200
+          action         = "Block"
+          match_variable = "RequestUri"
+          operator       = "Contains"
+          match_values   = ["/admin"]
+        }
+      }
+      managed_rules = [
+        { type = "Microsoft_DefaultRuleSet", version = "2.1", action = "Block" },
+      ]
+    }
+  }
 }
 ```
 
-#### Example 2 - LB and HTTPS Origin
-
-Mapping explicitly Kubernetes internal hostname to origin so we can have end-to-end TLS.
-This is the most flexible integration, lowers amount of components to maintain, the KISS solution.
+To bring your own (externally-managed) WAF policy instead of an inline one:
 
 ```hcl
-aks-whoami = {
-  host                           = "test.test.internal.green.shelter-fr-dev.example.com"
-  host_header                    = null
-  certificate_name_check_enabled = false
-  https_redirect_enabled         = false
-  supported_protocols            = ["Https", "Http"]
-  forwarding_protocol            = "MatchRequest"
-  patterns_to_match              = ["/*"]
-}
-```
-
-In example above, host header is populated with the front domain as received in request, example `test.example.com`
-
-Optionally, you can also use host_header explicitly:
-
-```hcl
-aks-berlin-int = {
-  host                           = "4.3.2.1"       # AKS ip
-  host_header                    = "test.test.internal.green.shelter-fr-dev.example.com"
-  certificate_name_check_enabled = false
-  https_redirect_enabled         = false
-  supported_protocols            = ["Https", "Http"]
-  forwarding_protocol            = "MatchRequest"
-  patterns_to_match              = ["/*"]
-}
-```
-
-#### Example 3 - AFD and LB Same Host
-
-Both AFD and Traefik reply to front domains e.g. `test.test.example.camp`. AKS is firewalled to reply to AFD only. Requires synchronizing certificates between AFD and AKS to have end-to-end TLS.
-The advantage of this solution is that we only need a single origin for the whole solution.
-/!\ Certificate generation, rotation and synch seems like a lot of work here.
-
-```hcl
-any-to-aks = {
-  host                           = "4.3.2.1"       # AKS ip
-  host_header                    = null
-  certificate_name_check_enabled = false
-  https_redirect_enabled         = false
-  supported_protocols            = ["Https", "Http"]
-  forwarding_protocol            = "MatchRequest"
-  patterns_to_match              = ["/*"]
-}
-```
-
-#### Example 4 - TLS at Front Only
-
-AFD terminates TLS, configures origins to use HTTP, Traefik load balances using `host_header`.
-This is the simplest solution, yet security wise is not recommended.
-
-```hcl
-# any-to-aks = {
-#   host                           = "4.3.2.1"       # AKS ip
-#   host_header                    = null
-#   certificate_name_check_enabled = false
-#   https_redirect_enabled         = false
-#   supported_protocols            = ["Http"]
-#   forwarding_protocol            = "HttpOnly"
-#   patterns_to_match              = ["/*"]
-# }
+waf = { policy_name = "shopinvaderWAFPolicy" }
 ```
 
 ### Complete example
 
-Here a complete example for demonstration purposes, not intended for PRODUCTION
-
 ```hcl
-
 module "frontdoor" {
   source = "git::https://github.com/camptocamp/terraform-azure-front-door.git?ref=main"
 
-  #source = "../terra-afd"
-
   front_door_profile_name = "camptocampdev-afd"
-  firewall_policy_name    = "myAppWafPolicy"
   dns_zone_name           = local.base_domain
   dns_zone_rg_name        = local.default_resource_group_name
 
-  origins = {
-    container-apps-whoami = {
-      host                           = "whoami.ezcnbffyguc8h3g6.francecentral.azurecontainer.io" # container instance
-      host_header                    = null
-      certificate_name_check_enabled = false
-      https_redirect_enabled         = false
-      supported_protocols            = ["Http"]
-      forwarding_protocol            = "HttpOnly"
-      patterns_to_match              = ["/*"]
-      disable_cname_creation         = false
-    }
-    aks-whoami = {
-      host                           = "test.myapp.internal.green.shelter-fr-dev.example.com"
-      host_header                    = null
-      certificate_name_check_enabled = true
-      https_redirect_enabled         = false
-      supported_protocols            = ["Https", "Http"]
-      forwarding_protocol            = "MatchRequest"
-      patterns_to_match              = ["/*"]
-      disable_cname_creation         = false
-    }
-    aks-camp-apex-redirect = {
-      host                           = "test.myapp.internal.green.shelter-fr-dev.example.com"
-      host_header                    = null
-      certificate_name_check_enabled = true
-      https_redirect_enabled         = false
-      supported_protocols            = ["Https", "Http"]
-      forwarding_protocol            = "MatchRequest"
-      patterns_to_match              = ["/*"]
-      disable_cname_creation         = false
-    }
-    aks-berlin-int = {
-      host                           = "1.2.3.4"
-      host_header                    = "test.myapp.internal.green.shelter-fr-dev.example.com"
-      certificate_name_check_enabled = false
-      https_redirect_enabled         = false
-      supported_protocols            = ["Https", "Http"]
-      forwarding_protocol            = "MatchRequest"
-      patterns_to_match              = ["/*"]
-      disable_cname_creation         = false
-    }
+  domains = {
+    "www.example.camp"  = { cert_type = "ManagedCertificate" }
+    "cdn.example.camp"  = { cert_type = "ManagedCertificate" }
+    "test.example.camp" = { cert_type = "ManagedCertificate" }
   }
 
-  domains = {
-    "www.example.camp" = {
-      cert_type = "ManagedCertificate"
-      origin    = "aks-camp-apex-redirect"
+  sites = {
+    shop = {
+      domains                = ["www.example.camp"]
+      supported_protocols    = ["Https", "Http"]
+      https_redirect_enabled = true
+      origins = {
+        blue  = { host = "lb.apps.blue.odoo.internal.example.com", host_header = null, certificate_name_check_enabled = true }
+        green = { host = "lb.apps.green.odoo.internal.example.com", host_header = null, certificate_name_check_enabled = true }
+      }
+      cors = { allowed_origins = ["https://cdn.example.camp"] }
+      waf  = { mode = "Detection", allowed_countries = ["FR", "CH", "ZZ"] }
     }
-    "test.myapp.example.camp" = {
-      cert_type = "ManagedCertificate"
-      origin    = "aks-whoami"
-    }
-    "integration.berlin.myapp.example.camp" = {
-      cert_type = "ManagedCertificate"
-      origin    = "aks-berlin-int"
-    }
-    "my-non-assigned-domain.example.camp" = {
-      cert_type = "ManagedCertificate"
-      origin    = null
+    cdn = {
+      domains             = ["cdn.example.camp"]
+      supported_protocols = ["Https"]
+      forwarding_protocol = "MatchRequest"
+      origins = {
+        s3 = {
+          host                          = "bucket.s3.eu-west-3.amazonaws.com"
+          host_header                   = "bucket.s3.eu-west-3.amazonaws.com"
+          certificate_name_check_enabled = true
+        }
+      }
     }
   }
 }
@@ -263,16 +210,9 @@ output "frontDoorEndpointHostName" {
   value = module.frontdoor.front_door_endpoint_host_name
 }
 
-
-output "customer_info_cnames" {
-  value = module.frontdoor.customer_origins_cnames_for_domain_validation
-}
-
-
 output "customer_info_txt_tokens" {
   value = module.frontdoor.customer_txt_token_for_domain_validation
 }
-
 
 output "customer_info_token_expiration_date" {
   value = module.frontdoor.customer_txt_token_expiration_date_domain_validation
@@ -308,19 +248,12 @@ curl -k --connect-to whoami.dev.shelter.camptocamp.cloud:443:127.0.0.1:8443 http
 * TLSv1.3 (OUT), TLS handshake, Client hello (1):
 * TLSv1.2 (IN), TLS header, Certificate Status (22):
 * TLSv1.3 (IN), TLS handshake, Server hello (2):
-* TLSv1.2 (IN), TLS header, Finished (20):
 * TLSv1.2 (IN), TLS header, Supplemental data (23):
 * TLSv1.3 (IN), TLS handshake, Encrypted Extensions (8):
-* TLSv1.2 (IN), TLS header, Supplemental data (23):
 * TLSv1.3 (IN), TLS handshake, Certificate (11):
 * TLSv1.2 (IN), TLS header, Supplemental data (23):
 * TLSv1.3 (IN), TLS handshake, CERT verify (15):
-* TLSv1.2 (IN), TLS header, Supplemental data (23):
-* TLSv1.3 (IN), TLS handshake, Finished (20):
 * TLSv1.2 (OUT), TLS header, Finished (20):
-* TLSv1.3 (OUT), TLS change cipher, Change cipher spec (1):
-* TLSv1.2 (OUT), TLS header, Supplemental data (23):
-* TLSv1.3 (OUT), TLS handshake, Finished (20):
 * SSL connection using TLSv1.3 / TLS_AES_128_GCM_SHA256
 * ALPN, server accepted to use h2
 * Server certificate:
@@ -355,7 +288,7 @@ curl -k --connect-to whoami.dev.shelter.camptocamp.cloud:443:127.0.0.1:8443 http
 < date: Thu, 19 Mar 2026 09:22:37 GMT
 < content-length: 444
 < 
-* TLSv1.2 (IN), TLS header, Supplemental data (23):
+* TLSv1.2 (OUT), TLS header, Supplemental data (23):
 Hostname: whoami-867db88df-7w9dj
 IP: 127.0.0.1
 IP: ::1
