@@ -13,21 +13,21 @@ resource "azurerm_cdn_frontdoor_rule" "cors" {
   name                      = "cors-${each.value.index}"
   cdn_frontdoor_rule_set_id = azurerm_cdn_frontdoor_rule_set.cors[each.value.site].id
   order                     = 100 + each.value.index * 10
-  behaviour_on_match        = "Continue"
+  behavior_on_match         = "Continue"
 
   conditions {
-    request_header {
-      name     = "Origin"
-      operator = "Equal"
-      values   = [each.value.origin]
+    request_header_condition {
+      header_name  = "Origin"
+      operator     = "Equal"
+      match_values = [each.value.origin]
     }
   }
 
   actions {
-    modify_response_header {
-      header_name  = "Access-Control-Allow-Origin"
-      header_value = each.value.origin
-      operator     = "Overwrite"
+    response_header_action {
+      header_name   = "Access-Control-Allow-Origin"
+      header_action = "Overwrite"
+      value         = each.value.origin
     }
   }
 }

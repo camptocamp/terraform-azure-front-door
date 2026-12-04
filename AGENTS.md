@@ -28,7 +28,7 @@ The unit of configuration is a **site**: `var.sites` is a map, one entry = one A
 - Origin names are derived as `<site>-<originkey>`; they must be unique across the profile.
 - **WAF**: `site.waf.policy_name` (external `data` source) and inline rules are mutually exclusive. Policy/rule names letters+digits only; a domain belongs to one policy; `managed_rules` are Premium SKU only.
 - **CORS**: `site.cors.allowed_origins` are the *caller* origins and **must be scheme-prefixed** (`https://...`); the rule does an `Equal` match on the `Origin` header.
-- **Provider schema**: the rule-engine blocks target azurerm ≥4/5 naming — `behaviour_on_match`, conditions `request_header`/`host_name`, actions `modify_response_header`/`url_redirect`, `values` (not `match_values`/`*_condition`/`*_action`).
+- **Provider schema**: the rule-engine blocks use the pre-refactor azurerm 4.x naming — `behavior_on_match`, conditions `request_header_condition`/`host_name_condition`, actions `response_header_action`/`url_redirect_action`, `match_values` (not `behaviour_on_match`, `values`, or the unprefixed `request_header`/`host_name`/`modify_response_header`/`url_redirect` blocks). `versions.tf` pins `>= 4.0.0, < 5.0.0` to stay within this schema.
 - Origins cannot use self-signed certificates (AFD rejects them).
 
 ## Verification
