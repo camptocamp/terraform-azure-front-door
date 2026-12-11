@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/camptocamp/terraform-azure-front-door/compare/v1.3.0...v1.4.0) (2026-12-11)
+
+
+### Features
+
+* clean waf implemetation ([cdf3207](https://github.com/camptocamp/terraform-azure-front-door/commit/cdf32076cbbf687db475bb41701a0840cc06d48d))
+
 ## [1.3.0](https://github.com/camptocamp/terraform-azure-front-door/compare/v1.2.0...v1.3.0) (2026-08-18)
 
 
